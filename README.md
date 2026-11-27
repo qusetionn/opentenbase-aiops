@@ -106,16 +106,18 @@ config.json  →  config.local.json  →  环境变量(AIOPS_LLM_KEY 等)
 ```json
 {
   "cluster": {
-    "cn":  { "host": "192.168.126.129", "port": 11003, "user": "opentenbase", "password": "123456" },
+    "cn":  { "host": "192.168.126.129", "port": 11003, "user": "opentenbase", "password": "" },
     "dns": [
       { "name": "dn0001", "host": "192.168.126.129", "port": 11006 },
       { "name": "dn0002", "host": "192.168.126.129", "port": 11009 }
     ],
-    "ssh": { "host": "192.168.126.129", "user": "opentenbase", "password": "123456",
+    "ssh": { "host": "192.168.126.129", "user": "opentenbase", "password": "",
              "install_dir": "/data/opentenbase/install" }
   }
 }
 ```
+
+> 仓库中示例不含真实密码（`password` 均为空），请按自己环境填写 host / port / user / password；含密钥的配置请放在 `config.local.json`（已被 `.gitignore` 排除）。
 
 ### 3. 启动
 
