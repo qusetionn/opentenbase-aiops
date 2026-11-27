@@ -613,7 +613,7 @@ class App(tk.Tk):
             out.h("检查项明细")
             for i in r["checks"]:
                 tag = {"ok": "ok", "warn": "warn", "critical": "crit"}.get(i["level"], "dim")
-                mark = {"ok": "✔", "warn": "!", "critical": "✘"}.get(i["level"], "?")
+                mark = {"ok": "", "warn": "!", "critical": ""}.get(i["level"], "?")
                 out.line(f"{mark} {i['name']}　{i['value']}　（权重 {i['weight']}，得分 {i['score']}）", tag)
                 if i.get("detail"):
                     out.line("    " + i["detail"], "dim")
@@ -852,8 +852,8 @@ class App(tk.Tk):
                 out.title("审核失败")
                 out.line(err, "crit")
                 return
-            label = {"block": "🚫 拦截", "warn": "⚠ 警告",
-                     "pass": "✔ 通过", "pass_with_notes": "ℹ 通过（有提示）"}.get(res["verdict"])
+            label = {"block": "拦截", "warn": " 警告",
+                     "pass": "通过", "pass_with_notes": "通过（有提示）"}.get(res["verdict"])
             tag = {"block": "crit", "warn": "warn"}.get(res["verdict"], "ok")
             out.title(f"审核结论：{label}")
             out.line(f"风险分 {res['risk_score']}　阻断 {res['blocking_count']} 条"
@@ -866,7 +866,7 @@ class App(tk.Tk):
                 out.line("未发现风险。", "ok")
             for f in res["findings"]:
                 ftag = {"block": "crit", "warn": "warn"}.get(f["level"], "dim")
-                mark = {"block": "✘ 阻断", "warn": "! 警告", "info": "· 提示"}[f["level"]]
+                mark = {"block": "阻断", "warn": "! 警告", "info": "· 提示"}[f["level"]]
                 out.line(f"{mark}　{f['title']}", ftag)
                 out.line(f"    问题：{f['detail']}", "p")
                 out.line(f"    建议：{f['advice']}", "dim")
@@ -934,7 +934,7 @@ class App(tk.Tk):
             if srcs:
                 out.h(f"知识库命中（置信度 {res.get('retrieval_confidence')}）")
                 for s in srcs:
-                    hit = "　★报错码精确命中" if s.get("code_hit") else ""
+                    hit = "　报错码精确命中" if s.get("code_hit") else ""
                     out.line(f"· {s['id']}　{s['title']}　得分 {s['score']}{hit}", "accent")
                 codes = res.get("detected_codes") or []
                 if codes:

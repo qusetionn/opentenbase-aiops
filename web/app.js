@@ -265,7 +265,7 @@ $('#btn-audit').addEventListener('click', async () => {
   b.disabled = false;
   if (!r.ok) { $('#audit-result').innerHTML = `<div class="err">${esc(r.error)}</div>`; return; }
   const color = { block: 'var(--crit)', warn: 'var(--warn)', pass: 'var(--ok)', pass_with_notes: 'var(--info)' }[r.verdict];
-  const label = { block: '🚫 拦截', warn: '⚠️ 警告', pass: '✅ 通过', pass_with_notes: 'ℹ️ 通过（有提示）' }[r.verdict];
+  const label = { block: '拦截', warn: ' 警告', pass: '通过', pass_with_notes: '️ 通过（有提示）' }[r.verdict];
   $('#audit-result').innerHTML = `
     <div class="card"><div style="display:flex;gap:22px;align-items:center;flex-wrap:wrap">
       <div><div class="tiny">审核结论</div><div style="font-size:26px;font-weight:800;color:${color}">${label}</div></div>

@@ -8,19 +8,7 @@
 
 ---
 
-> ⚠️ **提交前必读**
-> 
-> `config.local.json` 里是**真实的大模型 API 密钥**。打包发给老师前请确认：
-> 
-> 1. 删除 `config.local.json`（或把 `api_key` 改成 `sk-xxx` 占位符）；
-> 2. 确认 `config.json` 里的 `llm.api_key` 是**空的**；
-> 3. 删除 `data/`（运行时生成的 SQLite 历史）和所有 `__pycache__/`。
-> 
-> 删掉 `config.local.json` 后平台依然能跑，只是所有 AI 功能降级为规则引擎（`narrative_source = rule`）。
-
----
-
-## ⚠️ 开始前必看：集群必须先启动
+## 集群启动
 
 **启动虚拟机 ≠ 启动 OpenTenBase。** 开机只把 Linux 拉起来，数据库进程仍是 `Stopped`，
 此时连 11003 会报：
@@ -207,7 +195,7 @@ GET  /api/knowledge/cases           知识库列表
 opentenbase-aiops/
 ├── start.bat                双击启动桌面版（纯 ASCII，兼容中文 cmd）
 ├── 启动.bat                 同上（中文名，便于识别）
-├── desktop.py               ★ 桌面应用（tkinter，浅色主题，推荐入口）
+├── desktop.py               桌面应用（tkinter，浅色主题，推荐入口）
 ├── config.json              连接配置（可提交，密钥留空）
 ├── config.local.json        私有密钥（**不提交**，已在 .gitignore）
 ├── .gitignore

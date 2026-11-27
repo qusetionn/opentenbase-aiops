@@ -1,7 +1,7 @@
 # 课程实践任务提交 · OpenTenBase AIOps 工程应用实践
 
 - 姓名：张庭凯　学号：2601210559　GitHub：[@qusetionn](https://github.com/qusetionn)
-- 方向选择：**实践任务三选一 → AIOps 应用**
+- 方向选择：实践任务（三选一）中的 AIOps 应用
 - 项目仓库：https://github.com/qusetionn/opentenbase-aiops（本提交对应 commit `7f96a87`）
 
 ## 一、做了什么
@@ -13,7 +13,7 @@
 |---|---|---|
 | 智能问答 | 结合 30 条真实运维案例知识库回答 OpenTenBase / TXSQL 常见报错 | `app/modules/qa.py` |
 | 健康巡检 | 12 项检查加权评分（节点、forward 端口、锁、膨胀、倾斜、磁盘内存等） | `app/modules/health.py` |
-| 会话异常诊断 | 逐节点采集锁、还原"等待方 → 阻塞方"阻塞链、识别冗余索引与空闲事务 | `app/modules/session_diag.py` |
+| 会话异常诊断 | 逐节点采集锁、还原"等待方与阻塞方"的阻塞链、识别冗余索引与空闲事务 | `app/modules/session_diag.py` |
 | 慢查询诊断 | `EXPLAIN (ANALYZE, BUFFERS)` 计划判读 + CSV 慢日志热点分析 | `app/modules/slow_query.py` |
 | SQL 审核 | 静态规则 + `EXPLAIN` 计划双层审核，阻断无 WHERE 的 UPDATE/DELETE 等 | `app/modules/sql_audit.py` |
 
@@ -58,7 +58,7 @@ python tests/test_api.py
 - 知识库检索：12 条查询 top-1 命中率 12/12（错误码精确匹配得分最高 188.95）；
 - 健康巡检实测：健康分 59.9 / critical，正确识别"可用内存 1.9%、swap 39.4%"的 critical 项，
   并给出"索引未使用 13 个 / 统计信息为空 / 慢日志阈值 10000ms 过高"等 warn 项；
-- 会话诊断在真实环境中还原了 C → B → A 的锁阻塞链并定位根阻塞源。
+- 会话诊断在真实环境中还原了 C、B、A 三节点之间的锁阻塞链并定位根阻塞源。
 
 ## 五、AI 使用说明
 
