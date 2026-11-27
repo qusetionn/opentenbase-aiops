@@ -1,0 +1,527 @@
+{
+  "meta": {
+    "name": "OpenTenBase 运维知识库",
+    "version": "1.0",
+    "scope": "OpenTenBase v5.0（PostgreSQL 10 / Postgres-XL 内核）+ 本实验集群实测",
+    "note": "symptom/evidence 字段中的报错原文均来自本实验集群真实输出，可直接用于检索匹配。"
+  },
+  "cases": [
+    {
+      "id": "k001",
+      "category": "分布式-写入",
+      "title": "分片表一写入就被杀连接（forward port 为 0）",
+      "codes": [],
+      "keywords": ["forward port", "forward", "分片表", "写入", "插入", "被杀", "连接断开", "terminating connection", "SIGTERM", "pgxc_node"],
+      "symptom": "WARNING: \"the conn is not inited nodename dn0002 host 192.168.126.129 forward port 0\" / WARNING: \"because tcp fails to send data, force kill SIGTERM to pid 3566\" / ERROR: (57P01) terminating connection due to administrator command",
+      "cause": "安装器注册节点时 node_forward_port 是 0，DN 之间的数据通道建不起来。只要往分片表写数据，DN 之间要开 forward 连接，连不上就把会话杀掉。这是 OpenTenBase 二进制安装最常见的坑。",
+      "fix": [
+        "查：select node_name, node_port, node_forward_port from pgxc_node order by node_name; 如果 forward_port 全是 0，就是这个问题。",
+        "在 CN 主节点执行：alter node cn0001 with (forward = 11005); alter node dn0001 with (forward = 11008); alter node dn0002 with (forward = 11011);",
+        "在每个 DN 主节点先 set xc_maintenance_mode=on; 再执行同样的 alter node 三条（此改动不会自动同步，必须每个节点各做一遍）。",
+        "重启集群：opentenbase_ctl stop 然后 start。",
+        "复查 pgxc_node，forward_port 应该变成非 0。"
+      ],
+      "verify": "select node_name, node_port, node_forward_port from pgxc_node order by node_name;",
+      "evidence": "补端口前：cn0001/11003/0, dn0001/11006/0, dn0002/11009/0。补端口后：11003→11005, 11006→11008, 11009→11011。10 万行插入从「连接被杀」变成 512 毫秒完成。",
+      "source": "本实验实测 + 课程4 PPT 第15页"
+    },
+    {
+      "id": "k002",
+      "category": "分布式-DDL",
+      "title": "42P10 唯一索引/主键必须包含分布列",
+      "codes": ["42P10"],
+      "keywords": ["42P10", "unique index", "distribution column", "主键", "唯一索引", "分片键", "primary key", "分布式表"],
+      "symptom": "ERROR: (42P10) Unique index of distributed table must contain the distribution column.",
+      "cause": "分布式表的数据按 hash(分片键) 散落在各 DN 上，CN 不存业务数据也不存业务索引，唯一性检查只能在单个 DN 本地完成。若唯一索引不含分布列，同一个值会落到不同 DN，各 DN 都认为自己不重复，全局唯一性被破坏。",
+      "fix": [
+        "把分布列加进唯一索引/主键。例如分片键是 buyer_id，主键要写成 PRIMARY KEY (order_id, buyer_id)。",
+        "业务上 order_id 的全局唯一性由业务侧保证，不依赖数据库约束。",
+        "如果想按其他列做唯一约束，考虑改成复制表（DISTRIBUTE BY REPLICATION），但代价是写入放大 N 倍。"
+      ],
+      "verify": "select c.relname, i.indisunique, pg_get_indexdef(i.indexrelid) from pg_index i join pg_class c on c.oid=i.indexrelid where i.indrelid='orders'::regclass;",
+      "evidence": "CREATE UNIQUE INDEX idx ON orders(order_id) 直接报 42P10；改成 (order_id, buyer_id) 后 CREATE INDEX 成功。同一 order_id 不同 buyer_id 会落不同 DN 且不冲突（各 DN 本地只看自己），同一 (order_id, buyer_id) 才报 23505。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k003",
+      "category": "索引",
+      "title": "25001 CREATE INDEX CONCURRENTLY 不能放在事务块里",
+      "codes": ["25001"],
+      "keywords": ["25001", "CONCURRENTLY", "事务块", "transaction block", "在线建索引", "CREATE INDEX"],
+      "symptom": "ERROR: (25001) CREATE INDEX CONCURRENTLY cannot run inside a transaction block",
+      "cause": "CONCURRENTLY 依赖「跨多个快照观察其他事务的提交状态」：第一遍扫描写入已提交行，第二遍扫描补漏，最后等所有旧事务结束才标记索引有效。事务块固定一个快照，两者本质互斥。",
+      "fix": [
+        "把 CREATE INDEX CONCURRENTLY 作为独立语句执行，不要包在 BEGIN...COMMIT 里。",
+        "psql 的 -f 模式下每条语句自动提交，可以直接用文件执行。",
+        "建索引失败会留下 indisvalid=false 的无效索引，要 DROP INDEX CONCURRENTLY 先删掉再重建。",
+        "能用停机窗口就用普通 CREATE INDEX，速度快 2~3 倍。"
+      ],
+      "verify": "select c.relname, i.indisvalid, i.indisready from pg_index i join pg_class c on c.oid=i.indexrelid where not i.indisvalid;",
+      "evidence": "BEGIN; CREATE INDEX CONCURRENTLY idx ON orders(status); 报 25001。表上有重复值时 CONCURRENTLY 建唯一索引会失败并留下 indisvalid=f / indisready=t 的无效索引，占用空间但优化器不用。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k004",
+      "category": "分布式-DDL",
+      "title": "42601 分区表语法：PARTITION BY 必须写在 DISTRIBUTE BY 之前",
+      "codes": ["42601"],
+      "keywords": ["42601", "syntax error", "PARTITION", "分区表", "PARTITION BY", "DISTRIBUTE BY", "语序"],
+      "symptom": "ERROR: (42601) syntax error at or near \"PARTITION\"  /  LINE 6: ) DISTRIBUTE BY SHARD(k) TO GROUP default_group PARTITION BY...",
+      "cause": "OpenTenBase 的分区表语法要求先写 PARTITION BY 再写 DISTRIBUTE BY。写反了就是语法错误。另外子分区不接受重复声明分布规则（PARTITION OF ... DISTRIBUTE BY 也是语法错误），分布规则由父表统一管理。",
+      "fix": [
+        "正确写法：CREATE TABLE t (...) PARTITION BY RANGE (dt) DISTRIBUTE BY SHARD(k) TO GROUP default_group;",
+        "子分区用 CREATE TABLE t_202601 PARTITION OF t FOR VALUES FROM (...) TO (...); 不要重复写 DISTRIBUTE BY。",
+        "子分区会自动继承父表的分布规则，可用 pgxc_class 验证。"
+      ],
+      "verify": "select c.relname, x.pclocatortype, x.pchashbuckets, x.nodeoids from pg_class c join pgxc_class x on x.pcrelid=c.oid where c.relname like 'order_flow%' order by 1;",
+      "evidence": "写反顺序报 42601；正确顺序 CREATE TABLE 成功。三个子分区的 pclocatortype 都是 S（分片）、nodeoids 都覆盖两个 DN，说明自动继承了。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k005",
+      "category": "分布式-DDL",
+      "title": "分区表主键必须同时包含分区键和分布列",
+      "codes": ["42P16"],
+      "keywords": ["primary key", "partition key", "分区键", "主键", "lacks column", "partitioned table"],
+      "symptom": "ERROR: PRIMARY KEY constraint on table \"t\" lacks column \"dt\" which is part of the partition key.  / insufficient columns in PRIMARY KEY constraint definition",
+      "cause": "分区表的唯一性只能在单个分区内保证，所以主键必须包含分区键；同时 OpenTenBase 又要求唯一索引包含分布列。两个约束叠加，主键必须同时包含分区键和分布列。",
+      "fix": [
+        "主键写成 PRIMARY KEY (业务主键, 分布列, 分区键)。",
+        "例如 PARTITION BY RANGE (create_time) DISTRIBUTE BY SHARD(buyer_id) 的表，主键应为 (flow_id, buyer_id, create_time)。"
+      ],
+      "verify": "\\d+ order_flow",
+      "evidence": "PRIMARY KEY (id, k) 配 PARTITION BY RANGE(dt) 报 lacks column \"dt\"；改成 (id, k, dt) 成功。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k006",
+      "category": "SQL执行",
+      "title": "22001 value too long for type character varying(N)",
+      "codes": ["22001"],
+      "keywords": ["22001", "value too long", "character varying", "varchar", "长度超限", "md5", "字符串拼接"],
+      "symptom": "ERROR: (22001) value too long for type character varying(40)",
+      "cause": "拼出来的字符串超过列定义长度。造测试数据时最容易踩：例如 'info_' || g || '_' || md5(g::text)，md5 固定输出 32 个字符，5+7+1+32=45 就超过 varchar(40)。",
+      "fix": [
+        "先算长度：各段固定长度 + 变长段的实际长度，累加后和列定义比。",
+        "用 substr(md5(x), 1, 27) 截断，或用 lpad 固定宽度，凑成刚好不超过上限。",
+        "不确定就先用 select length(表达式) from generate_series(1,1000) g; 验证最大值。"
+      ],
+      "verify": "select max(length('info_' || lpad(g::text,7,'0') || '_' || substr(md5(g::text),1,27))) from generate_series(1,1000000) g;",
+      "evidence": "'info_' || g || '_' || md5(g::text) = 45 > 40 报 22001；改用 lpad(g,7,'0') 和 substr(md5,1,27) 后正好 40 字符，插入 100 万行成功。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k007",
+      "category": "分布式-分区",
+      "title": "no partition of relation found for row（造数超出分区范围）",
+      "codes": [],
+      "keywords": ["no partition of relation", "found for row", "partition", "分区", "越界", "范围", "DETAIL"],
+      "symptom": "ERROR: no partition of relation \"order_flow\" found for row  /  DETAIL: Partition key of the failing row contains (create_time) = (2026-04-01 00:00:00).",
+      "cause": "插入的数据落在所有已建分区的区间之外。RANGE 分区不会自动建新分区，越界直接报错。",
+      "fix": [
+        "看 DETAIL 里的具体值，确认落在哪个区间。",
+        "要么补建对应分区：CREATE TABLE t_202604 PARTITION OF t FOR VALUES FROM (...) TO (...);",
+        "要么修正造数表达式，让时间范围落在已建分区内。例如 3 个月分区摊 9 万行，用 (g * 86 || ' seconds')::interval 而不是 g * 90。"
+      ],
+      "verify": "select count(*) from order_flow where create_time >= '2026-02-01' and create_time < '2026-03-01'; select count(*) from order_flow_202602;",
+      "evidence": "interval 用 (g*90 seconds) 时 90000 行跑到 93 天超界报错；改成 (g*86 seconds) 后正好 89.6 天，三个月分别是 31144 / 28130 / 30726 行。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k008",
+      "category": "SQL执行-函数",
+      "title": "2D000 invalid transaction termination（函数里写 COMMIT）",
+      "codes": ["2D000"],
+      "keywords": ["2D000", "invalid transaction termination", "COMMIT", "存储过程", "函数", "分批提交", "PROCEDURE", "FUNCTION", "plpgsql"],
+      "symptom": "ERROR: (2D000) invalid transaction termination  /  CONTEXT: PL/pgSQL function f() line 4 at COMMIT",
+      "cause": "函数永远运行在调用者的事务里，对事务边界没有控制权，所以内核禁止函数内出现 COMMIT/ROLLBACK。存储过程（PROCEDURE）才是可以自主管理事务的独立执行单元。",
+      "fix": [
+        "分批提交必须用 CREATE PROCEDURE + CALL，不能用 FUNCTION。",
+        "过程里用 IF i % 1000 = 0 THEN COMMIT; END IF; 实现每 1000 行提交一次。",
+        "注意过程必须不在事务块内调用（psql 自动提交模式下直接 CALL 即可）。"
+      ],
+      "verify": "select proname, prokind from pg_proc where proname in ('p_batch_insert','f_try_commit');",
+      "evidence": "CREATE PROCEDURE p_batch_insert 循环插 1 万行、每 1000 行 COMMIT，CALL 成功耗时 6322 ms；同样的 COMMIT 写进 FUNCTION 立刻报 2D000。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k009",
+      "category": "分布式-约束",
+      "title": "23505 唯一约束只在 DN 本地生效（跨分片不冲突）",
+      "codes": ["23505"],
+      "keywords": ["23505", "duplicate key", "unique constraint", "重复键", "唯一约束", "本地", "跨分片"],
+      "symptom": "ERROR: (23505) duplicate key value violates unique constraint \"pk_orders\"  /  DETAIL: Key (order_id, buyer_id)=(999999, 12345) already exists.",
+      "cause": "唯一性检查在目标 DN 的本地索引上完成，CN 只把错误透传给客户端。所以只有当两个键的分布列相同（落同一个 DN）时才会冲突。",
+      "fix": [
+        "理解语义：唯一约束是「分片内唯一」而不是「全局唯一」。",
+        "需要真正的全局唯一就用全局唯一 ID 生成器（雪花算法/序列）或单点发号服务，不要依赖数据库约束。",
+        "排查重复数据时要带上分布列一起查，否则同一 order_id 在不同 DN 上会查不到冲突。"
+      ],
+      "verify": "select order_id, buyer_id, xc_node_id from orders where order_id = 999999 order by buyer_id;",
+      "evidence": "orders 分片键是 buyer_id。(999999,12345) 和 (999999,54321) 两个 buyer_id 哈希到不同 DN，两次插入都成功；再插一次 (999999,12345) 才报 23505。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k010",
+      "category": "分布式-诊断",
+      "title": "EXECUTE DIRECT 不能执行 EXPLAIN",
+      "codes": [],
+      "keywords": ["EXECUTE DIRECT", "non select command", "Datanode", "EXPLAIN", "直连", "本地计划"],
+      "symptom": "ERROR: EXECUTE DIRECT non select command cannot be executed on Datanode",
+      "cause": "EXECUTE DIRECT ON (节点) 只允许 SELECT，EXPLAIN 不在白名单里。想看在 DN 本地执行计划，必须真的连到该 DN 的端口。",
+      "fix": [
+        "用 psql 直连 DN 端口：psql -h 192.168.126.129 -p 11006 -U opentenbase -d postgres",
+        "或者在平台里用 db.explain(sql, node='dn0001')，内部就是直连 DN。",
+        "EXECUTE DIRECT 仍然适合查 DN 本地的统计信息，例如 pg_class/pg_stats。"
+      ],
+      "verify": "select node_name, node_port from pgxc_node where node_type='D';",
+      "evidence": "EXECUTE DIRECT ON (dn0001) 'EXPLAIN SELECT ...' 报错；改成 psql -p 11006 后能看到 Seq Scan on t_cost (cost=0.00..77.xx)。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k011",
+      "category": "安装-编译",
+      "title": "gcc: fatal error: Killed signal terminated program cc1（编译 OOM）",
+      "codes": [],
+      "keywords": ["Killed signal terminated program cc1", "gcc", "OOM", "内存不足", "make", "编译", "cc1", "Killed"],
+      "symptom": "gcc: fatal error: Killed signal terminated program cc1  /  compilation terminated.",
+      "cause": "虚拟机内存不足，编译时 cc1 进程被内核 OOM killer 杀掉。make -sj 会并行启动 N 个编译进程，4GB 内存的虚拟机上非常容易触发。",
+      "fix": [
+        "降低并行度：用 make -j2 而不是 make -sj 或 make -j4。",
+        "加 swap 分区。",
+        "给虚拟机加内存（4GB → 6GB 以上）。",
+        "确认不是被系统 OOM killer 杀的：dmesg | grep -i 'killed process'。"
+      ],
+      "verify": "free -h; nproc; dmesg | grep -i 'killed process' | tail -5",
+      "evidence": "4 vCPU / 4GB 虚拟机上 make -sj 编译到一半报 cc1 被 Killed；改成 make -j2 后顺利编译完成。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k012",
+      "category": "安装-依赖",
+      "title": "configure: error: zstd library not found（或 lz4）",
+      "codes": [],
+      "keywords": ["zstd library not found", "lz4", "configure", "libzstd", "依赖", "dtrace", "configure error"],
+      "symptom": "configure: error: zstd library not found  /  configure: error: lz4 library not found",
+      "cause": "OpenTenBase 的 configure 脚本把 zstd/lz4 的搜索路径硬编码成 /usr/local/lib/libzstd.a。用 dnf 装的是 /usr/lib64/libzstd.so，路径对不上就报找不到。",
+      "fix": [
+        "源码编译 zstd 并装到 /usr/local：./configure --prefix=/usr/local && make && make install PREFIX=/usr/local。",
+        "lz4 同理：make install PREFIX=/usr/local。",
+        "装完确认 /usr/local/lib/libzstd.a 和 /usr/local/lib/liblz4.a 存在。"
+      ],
+      "verify": "ls -l /usr/local/lib/libzstd.* /usr/local/lib/liblz4.*; ldconfig -p | grep -E 'zstd|lz4'",
+      "evidence": "dnf 装 zstd 后 configure 仍报找不到；源码编译 zstd 1.5.2 + lz4 1.9.4 并 make install PREFIX=/usr/local 后 configure 通过。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k013",
+      "category": "安装-依赖",
+      "title": "library 'ossp-uuid' or 'uuid' is required",
+      "codes": [],
+      "keywords": ["ossp-uuid", "uuid", "configure", "library", "required", "e2fs"],
+      "symptom": "configure: error: library 'ossp-uuid' or 'uuid' is required for OSSP UUID",
+      "cause": "系统里没有 ossp-uuid 开发库（OpenCloudOS/CentOS 8 上没有这个包）。",
+      "fix": [
+        "改用系统自带的 e2fs uuid 实现：configure 时加 --with-uuid=e2fs 而不是 --with-ossp-uuid。",
+        "如果一定要 uuid-ossp，先 dnf install uuid-devel。"
+      ],
+      "verify": "rpm -qa | grep -i uuid; ls /usr/include/uuid/uuid.h",
+      "evidence": "加 --with-ossp-uuid 报缺库；换成 --with-uuid=e2fs 后 configure 通过。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k014",
+      "category": "安装-链接",
+      "title": "ld: cannot find -lssh2 / -lpgcommon / -lpgport（链接失败）",
+      "codes": [],
+      "keywords": ["cannot find -lssh2", "cannot find -lpgcommon", "cannot find -lpgport", "ld", "链接", "LDFLAGS", "libssh2"],
+      "symptom": "/usr/bin/ld: cannot find -lssh2  /  /usr/bin/ld: cannot find -lpgcommon  /  /usr/bin/ld: cannot find -lpgport",
+      "cause": "两种原因：(1) 系统没有 libssh2（OpenCloudOS 8 没有这个包），需要源码编译到 /usr/local；(2) 自己传了 LDFLAGS=\"-L/usr/local/lib\"，把 Makefile.global 里原本为 -lpgcommon/-lpgport 准备的 -L 路径覆盖掉了。",
+      "fix": [
+        "-lssh2：源码编译 libssh2 1.11.0 并 make install PREFIX=/usr/local。",
+        "-lpgcommon/-lpgport：不要覆盖 LDFLAGS，直接 make 不带自定义 LDFLAGS 即可。",
+        "确认库路径：ls /usr/local/lib/libssh2.* 和 src/common、src/port 下生成的 .a 文件。"
+      ],
+      "verify": "ls -l /usr/local/lib/libssh2.*; find /data/opentenbase/OpenTenBase -name 'libpgcommon*' -o -name 'libpgport*'",
+      "evidence": "追加 -lssh2 报错，源码编译 libssh2 1.11.0 到 /usr/local 后解决；随后 -lpgcommon 报错，原因是自己传的 LDFLAGS 覆盖了 Makefile.global，去掉后正常。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k015",
+      "category": "安装-服务",
+      "title": "Installation completed successfully 但 status 是 Stopped（pageinspect 缺失）",
+      "codes": [],
+      "keywords": ["pageinspect", "could not access file", "Stopped", "节点起不来", "contrib", "make install", "Installation completed"],
+      "symptom": "FATAL: could not access file \"pageinspect\": No such file or directory  /  [Result] Total: 4, Running: 1, Stopped: 3",
+      "cause": "contrib 里的扩展编译了但没有 make install，安装器打印 successfully 只代表二进制拷贝完成，节点实际起不来。",
+      "fix": [
+        "进入 contrib/pageinspect（以及其他需要的 contrib）执行 make install。",
+        "不要信任 successfully，必须用 opentenbase_ctl status 验证 Running:4。",
+        "看 DN 的 pg_log 里最新的日志确认 FATAL 原因。"
+      ],
+      "verify": "cd /data/opentenbase/install && ./opentenbase_bin_v5.0/bin/opentenbase_ctl status -c opentenbase_config.ini",
+      "evidence": "安装器打印 Installation completed successfully，status 却是 Running:1 Stopped:3；DN 日志 FATAL: could not access file \"pageinspect\"；补 make install 后 4/4 Running。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k016",
+      "category": "安装-服务",
+      "title": "install 报 can not open file / coordinators configurations",
+      "codes": [],
+      "keywords": ["can not open file", "coordinators configurations", "install", "conf=", "配置", "postgres.conf"],
+      "symptom": "can not open file:  /  coordinators configurations",
+      "cause": "config.ini 里缺少 conf= 配置行，而且它指向的 /data/opentenbase/postgres.conf 文件不存在（可以是空文件，但必须存在）。",
+      "fix": [
+        "在 config.ini 的 cn/dn 段补 conf=/data/opentenbase/postgres.conf。",
+        "touch /data/opentenbase/postgres.conf 创建空文件。",
+        "重新 opentenbase_ctl install。"
+      ],
+      "verify": "grep -n '^conf=' /data/opentenbase/install/opentenbase_config.ini; ls -l /data/opentenbase/postgres.conf",
+      "evidence": "install 报 can not open file 和 coordinators configurations；补 conf= 行并 touch postgres.conf 后 install 成功。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k017",
+      "category": "安装-密码",
+      "title": "passwd: Have exhausted maximum number of retries for service",
+      "codes": [],
+      "keywords": ["passwd", "exhausted maximum number", "设置密码", "urandom", "automation", "非交互"],
+      "symptom": "passwd: Have exhausted maximum number of retries for service",
+      "cause": "用非交互方式给用户设密码时，passwd 会从 stdin 读两次输入做校验，脚本化方式容易失败。",
+      "fix": [
+        "改用 usermod 直接写哈希：usermod -p \"$(openssl passwd -6 'YourPassword')\" opentenbase。",
+        "或者用 chpasswd：echo 'opentenbase:YourPassword' | chpasswd。"
+      ],
+      "verify": "su - opentenbase -c 'whoami'",
+      "evidence": "passwd 非交互设置报 exhausted retries；改用 usermod -p \"$(openssl passwd -6 '123456')\" 成功。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k018",
+      "category": "索引",
+      "title": "Index Only Scan 的 Heap Fetches 不为 0（VACUUM 没生效）",
+      "codes": [],
+      "keywords": ["Index Only Scan", "Heap Fetches", "visibility map", "可见性图", "VACUUM", "relallvisible", "只扫索引"],
+      "symptom": "计划显示 Index Only Scan，但 Heap Fetches: 59（等于结果行数），没有真正避免回表。",
+      "cause": "Index Only Scan 靠可见性图（visibility map）判断行的 MVCC 可见性。VACUUM 负责建立可见性图。如果 VACUUM 没跑在这个节点上（OpenTenBase 的 VACUUM 不会从 CN 传播到 DN），可见性图是空的，每一行都要回表确认可见性，Index Only Scan 名存实亡。",
+      "fix": [
+        "直连该 DN 的端口执行 VACUUM ANALYZE 表名。",
+        "用 pg_class.relallvisible 验证：必须等于 relpages 才说明可见性图建全了。",
+        "如果 relallvisible 还是 0，说明 VACUUM 跑在别的地方了，重跑。"
+      ],
+      "verify": "select relname, relpages, relallvisible from pg_class where relname = 't_cost';",
+      "evidence": "CN 上执行 VACUUM ANALYZE 前后，两个 DN 的 relallvisible 都是 0（纹丝不动）；在 dn0001 本地执行后 relallvisible 从 0 变成 43，Heap Fetches 从 59 变成 0。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k019",
+      "category": "性能-索引",
+      "title": "在索引列上做类型转换或函数运算导致索引失效",
+      "codes": [],
+      "keywords": ["索引失效", "类型转换", "::text", "cast", "函数", "upper", "全表扫描", "Seq Scan", "Filter", "Index Cond", "sargable"],
+      "symptom": "where tel::text = '13911046246' 的计划是 Parallel Seq Scan，Filter: ((tel)::text = '...')，索引完全没用上。",
+      "cause": "索引里存的是列的原始值并按原类型排序。对列做 ::text 或 upper() 后，比较的值与索引的排序结构完全不同，优化器无法把条件下推到索引列，只能全表扫描后逐行计算表达式。",
+      "fix": [
+        "让常量去适配列的类型：where tel = 13911046246。",
+        "或显式转换常量：where tel = '13911046246'::numeric。",
+        "如果业务必须按表达式查，就建表达式索引：CREATE INDEX ON t ((tel::text)); 或 CREATE INDEX ON t (upper(info));",
+        "判读技巧：条件出现在 Index Cond 里说明索引参与定位；只出现在 Filter 里说明是扫完再过滤，索引没用上。"
+      ],
+      "verify": "EXPLAIN SELECT * FROM order_item WHERE tel = 13911046246;",
+      "evidence": "tel::text = '13911046246' → Parallel Seq Scan，Filter 里带 (tel)::text，46.373 ms；去掉转换 → Index Scan using idx_tel_status，Index Cond: (tel = ...)。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k020",
+      "category": "性能-统计信息",
+      "title": "统计信息失真导致估算行数离谱（未 ANALYZE）",
+      "codes": [],
+      "keywords": ["统计信息", "ANALYZE", "估算行数", "rows", "pg_stats", "most_common_freqs", "reltuples", "计划选错"],
+      "symptom": "空表时 analyze 过，插入 20 万行后不 analyze，explain 的 rows 估算只有 1，实际 10 万。",
+      "cause": "ANALYZE 才会更新 pg_class.reltuples 和 pg_statistic。大批量写入后不 analyze，优化器还按旧统计估算代价，可能选错连接方式和扫描方式。TRUNCATE 之后同理——统计信息还是清空前的。",
+      "fix": [
+        "大批量 DML 之后立即 ANALYZE 相关表。",
+        "TRUNCATE 之后也应该 ANALYZE，让统计信息重置为 0 行。",
+        "用 select attname, n_distinct, most_common_vals, most_common_freqs from pg_stats where tablename='t'; 核对分布。",
+        "手工验证：估算行数 ≈ reltuples × most_common_freqs 中对应值的频率。"
+      ],
+      "verify": "select relname, reltuples from pg_class where relname='t_stat'; select attname, most_common_vals, most_common_freqs from pg_stats where tablename='t_stat';",
+      "evidence": "未 analyze 时 rows=1；analyze 后 rows 接近 50000；dn0001 的 reltuples=99914，status='1' 频率约 0.4999，乘积与计划里的 rows 一致。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k021",
+      "category": "性能-连接",
+      "title": "数据重分布 Distribute results by（JOIN 键与分片键不一致）",
+      "codes": [],
+      "keywords": ["Distribute results by", "重分布", "数据搬运", "JOIN", "分片键对齐", "Remote Subquery Scan", "广播"],
+      "symptom": "计划里出现 Distribute results by S: xxx，代价飙升。",
+      "cause": "两张分片表的分片键与 JOIN 键不一致，优化器无法保证相同 JOIN 键的行在同一 DN 上，只能在 JOIN 前把两表数据按 JOIN 键重新哈希分发一遍，全量数据过网络。",
+      "fix": [
+        "方法一（改 SQL）：把 JOIN 条件改成分片键对齐，例如两表都按 buyer_id 分片就用 ON a.buyer_id = b.buyer_id。",
+        "方法二（改表）：把维表改成复制表 DISTRIBUTE BY REPLICATION，这样任意 JOIN 键都能本地完成，是架构层面更可靠的解法。",
+        "验证：计划里 Distribute results by 消失，代价明显下降。"
+      ],
+      "verify": "EXPLAIN SELECT count(*) FROM orders o JOIN t_b b ON o.buyer_id = b.buyer_id;",
+      "evidence": "o.order_id = b.b_id 时出现两处 Distribute results by，最外层代价 5456；改成分片键对齐后两处都消失，代价降到 2812（降 48%）。复制表 JOIN 甚至只要 2490。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k022",
+      "category": "性能-扫描",
+      "title": "分片键范围过滤不能收敛节点数（只有等值才能）",
+      "codes": [],
+      "keywords": ["Node/s", "节点收敛", "范围过滤", "等值过滤", "范围查询", "广播", "Remote Fast Query Execution"],
+      "symptom": "where buyer_id > 1000 仍然是 Node/s: dn0001, dn0002；只有 where buyer_id = 12345 才收敛到单节点。",
+      "cause": "哈希分片下，相邻输入值哈希后散落到不同分片，所以范围条件逻辑上覆盖所有分片，任何 DN 都无法排除；只有确定值的等值条件才能算出唯一目标分片。",
+      "fix": [
+        "OLTP 高频查询围绕分片键设计成等值形态（WHERE 分片键 = ?）。",
+        "确实需要范围扫描的，接受广播代价，或改成按时间分区 + 分区裁剪。",
+        "判读：Remote Fast Query Execution + 单个 Node/s = 最优；Remote Subquery Scan on all + Partial/Finalize Aggregate = 各节点算局部。"
+      ],
+      "verify": "EXPLAIN SELECT count(*) FROM orders WHERE buyer_id = 12345;",
+      "evidence": "无过滤 Node/s 2 个；buyer_id > 1000 仍是 2 个（扫描行数从 50000 降到 47534）；buyer_id = 12345 变成 Node/s: dn0002 单节点 + Remote Fast Query Execution。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k023",
+      "category": "性能-排序",
+      "title": "排序落盘 external merge（work_mem 太小）",
+      "codes": [],
+      "keywords": ["work_mem", "external merge", "Sort Disk", "排序", "落盘", "quicksort", "Sort Method", "临时文件"],
+      "symptom": "EXPLAIN ANALYZE 里出现 Sort Method: external merge  Disk: 45678kB。",
+      "cause": "work_mem 是每个排序/哈希节点可用的内存上限。数据量超过它就拆成多批归并段写磁盘临时文件，再归并，产生大量磁盘 IO。",
+      "fix": [
+        "会话级临时调大：SET work_mem = '256MB';（不要全局调大）",
+        "全局调大的风险：work_mem 是每节点每操作独立申请的，100 并发 × 2 个排序节点 × 256MB = 51GB，直接 OOM。",
+        "根治：给排序列建索引，让 ORDER BY 走索引避免排序；或用 LIMIT 减少排序数据量。"
+      ],
+      "verify": "EXPLAIN (ANALYZE) SELECT * FROM order_item ORDER BY info;",
+      "evidence": "work_mem=4MB 时 Sort Method: external merge  Disk: 落盘；work_mem=256MB 时变成 Sort Method: quicksort  Memory: 纯内存。排序在 DN 上执行，必须直连 DN 才能看到 Sort 细节。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k024",
+      "category": "性能-聚合",
+      "title": "SELECT DISTINCT 在分布式下不做局部聚合",
+      "codes": [],
+      "keywords": ["DISTINCT", "GROUP BY", "Partial HashAggregate", "局部聚合", "数据搬运", "聚合下推"],
+      "symptom": "SELECT DISTINCT status 的计划里没有 Partial 聚合；SELECT status ... GROUP BY status 有 Partial HashAggregate。",
+      "cause": "DISTINCT 由 CN 统一去重，各 DN 必须把全部原始行送回 CN（本例 100 万行）；GROUP BY 能生成 Partial + Finalize 两阶段聚合，各 DN 先本地聚合（每节点只回 2 行），数据搬运量差几个数量级。",
+      "fix": [
+        "分布式环境下永远用 SELECT col FROM t GROUP BY col 替代 SELECT DISTINCT col。",
+        "COUNT(DISTINCT x) 也可以改写：SELECT count(*) FROM (SELECT x FROM t GROUP BY x) s。",
+        "判读：看 Remote Subquery Scan 下面有没有 Partial Aggregate，有就是下推了。"
+      ],
+      "verify": "EXPLAIN SELECT status FROM order_item GROUP BY status;",
+      "evidence": "GROUP BY 计划是 Finalize HashAggregate → Remote Subquery Scan → Partial HashAggregate；DISTINCT 只有一个 HashAggregate 在 Remote Subquery Scan 之上。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k025",
+      "category": "运维-巡检",
+      "title": "数据倾斜：分片键取低基数列导致数据全挤一个 DN",
+      "codes": [],
+      "keywords": ["数据倾斜", "倾斜", "分片键", "低基数", "热点", "木桶效应", "xc_node_id", "分布不均"],
+      "symptom": "select xc_node_id, count(1) from t group by 1; 只返回一行，某个 DN 有 10 万行另一个 0 行。",
+      "cause": "分片键取值近似常量（例如用 status 这种只有几个值的列），哈希后全部落到同一个分片。分布式查询是扇出-汇聚，总耗时等于最慢节点的耗时，另一个节点的算力完全浪费。",
+      "fix": [
+        "分片键要选高基数列（买家ID、用户ID），不要选状态、类型这类低基数列。",
+        "选键三准则：分布均匀性、查询对齐性、写入均衡性。",
+        "已经建错的表无法 ALTER DISTRIBUTE BY，只能新建表 + 全量迁移 + 双写切换，所以要在设计期论证清楚。"
+      ],
+      "verify": "select xc_node_id, count(1) from orders_skew group by xc_node_id;",
+      "evidence": "orders 按 buyer_id 分片：50075/49925 均分；orders_skew 按 status 分片（全 'created'）：100000/0 全挤一个 DN，单买家查询慢 6.1 倍。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k026",
+      "category": "运维-会话",
+      "title": "锁等待与阻塞链排查",
+      "codes": [],
+      "keywords": ["锁", "lock", "阻塞", "blocking", "pg_locks", "pg_stat_activity", "锁等待", "死锁", "idle in transaction"],
+      "symptom": "会话一直卡住不动，查询长时间 active 或 idle in transaction，pg_locks 里有大量 ungranted 的锁。",
+      "cause": "某个事务持有行锁/表锁却没提交（常见于应用忘了 commit 或 idle in transaction），后续同行的 UPDATE/DELETE 全部等待。",
+      "fix": [
+        "查阻塞链：用 pg_locks 关联 pg_stat_activity，找出 granted=false 的会话和它等待的 pid。",
+        "查长事务：select pid, state, now()-xact_start as 事务时长, query from pg_stat_activity where state <> 'idle' order by xact_start;",
+        "确认后终止阻塞源：select pg_terminate_backend(<pid>);（先确认业务影响）",
+        "预防：设置 idle_in_transaction_session_timeout 自动清理空闲事务；应用侧确保异常时 rollback。"
+      ],
+      "verify": "select pid, state, wait_event_type, wait_event, left(query,60) from pg_stat_activity where state <> 'idle' order by xact_start;",
+      "evidence": "两个会话同时 UPDATE 同一行时，后一个会话在 pg_locks 里出现 granted=false 的记录，pg_stat_activity 的 wait_event_type 变成 Lock。",
+      "source": "本实验实测 + OpenTenBase 官方文档"
+    },
+    {
+      "id": "k027",
+      "category": "运维-索引",
+      "title": "冗余索引与未使用索引的识别和清理",
+      "codes": [],
+      "keywords": ["冗余索引", "未使用索引", "僵尸索引", "pg_stat_all_indexes", "idx_scan", "重复索引", "索引过多"],
+      "symptom": "pg_stat_all_indexes 里大量索引 idx_scan = 0，但表上的索引总大小已经超过表本身。",
+      "cause": "每个索引都要在每次 INSERT/UPDATE/DELETE 时维护。索引越多，写入放大越严重（一次插入 = N 次 B-tree 插入 + N 份 WAL），还会让 HOT 更新失效。索引总占用超过表数据说明索引建多了。",
+      "fix": [
+        "查未使用索引：select relname, indexrelname, idx_scan, pg_size_pretty(pg_relation_size(indexrelid)) from pg_stat_all_indexes where idx_scan = 0 and schemaname='public';",
+        "先排除三类误判：主键/唯一约束索引不能删；刚建的索引要给观察期；统计可能被重置。",
+        "低选择度索引（如只有几个值的 status 列）几乎永远不会被优化器选中，优先清理。",
+        "单表索引建议不超过 6 个，用复合索引 + 最左前缀覆盖多个查询。"
+      ],
+      "verify": "select t.relname, count(1) as idx_cnt, pg_size_pretty(pg_relation_size(t.oid)) as tbl, pg_size_pretty(sum(pg_relation_size(i.indexrelid))) as idxs from pg_index i join pg_class t on t.oid=i.indrelid where t.relnamespace='public'::regnamespace group by t.relname, t.oid order by 2 desc;",
+      "evidence": "本集群体检发现 8 个 idx_scan=0 的索引共占用约 15MB，其中两个低选择度的 status 索引（各 1112 kB）被确认为真僵尸，已 DROP；orders 表 5328 kB 而 4 个索引共 4520 kB。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k028",
+      "category": "运维-连接",
+      "title": "psql: command not found（PATH / .bashrc 丢失）",
+      "codes": [],
+      "keywords": ["psql: command not found", "command not found", "PATH", "bashrc", "环境变量", "找不到命令"],
+      "symptom": "bash: psql: command not found",
+      "cause": "psql 在 /data/opentenbase/install/opentenbase_bin_v5.0/bin 下，这个目录不在 PATH 里。如果 ~/.bashrc 被清空过，之前 export 的 PATH 就丢了。",
+      "fix": [
+        "临时：export PATH=/data/opentenbase/install/opentenbase_bin_v5.0/bin:$PATH",
+        "永久：把 export PG_HOME=... / PATH / LD_LIBRARY_PATH 追加到 ~/.bashrc 再 source。",
+        "或直接用绝对路径：/data/opentenbase/install/opentenbase_bin_v5.0/bin/psql ...",
+        "验证：which psql 应该输出该路径。"
+      ],
+      "verify": "which psql; echo $PATH; cat ~/.bashrc",
+      "evidence": "~/.bashrc 只剩一行 CLUSTER_CONFIG_FILE=...，PATH 和 PS1 全部丢失，导致 psql: command not found。重新追加后再 source 恢复正常。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k029",
+      "category": "安装-系统",
+      "title": "CentOS 7 yum 全挂（EOL）应改用 OpenCloudOS 8",
+      "codes": [],
+      "keywords": ["CentOS 7", "EOL", "yum", "mirrorlist", "Cannot find a valid baseurl", "SCL", "devtoolset", "系统版本"],
+      "symptom": "yum 报 Cannot find a valid baseurl for repo: base/7/x86_64 或 mirrorlist 404；SCL devtoolset 装不上。",
+      "cause": "CentOS 7 已于 2024-06-30 停止维护，官方镜像和 mirrorlist 全部下线，yum 源和 SCL 源都不可用。",
+      "fix": [
+        "换 OpenCloudOS 8（或 Rocky/AlmaLinux 8），自带 GCC 8.5，满足 OpenTenBase 编译要求。",
+        "如果必须留在 CentOS 7，要把 yum 源指向 vault.centos.org 存档。",
+        "安装时选 Minimal，记得补装 gcc、chrony 等基础包。"
+      ],
+      "verify": "cat /etc/os-release; gcc --version; dnf repolist",
+      "evidence": "CentOS 7 上 yum 源和 SCL 源都失效，换成 OpenCloudOS 8.10 Minimal 后 dnf 正常，gcc 8.5.0 满足要求。",
+      "source": "本实验实测"
+    },
+    {
+      "id": "k030",
+      "category": "性能-成本",
+      "title": "执行计划成本是怎么算出来的（成本因子手算）",
+      "codes": [],
+      "keywords": ["成本", "cost", "seq_page_cost", "random_page_cost", "cpu_tuple_cost", "relpages", "reltuples", "Seq Scan 成本", "手算"],
+      "symptom": "想知道 explain 里的 cost=0.00..77.xx 是怎么来的。",
+      "cause": "PostgreSQL 的成本模型是 IO 成本 + CPU 成本的加权和。Seq Scan 的全表扫描成本 ≈ relpages × seq_page_cost + reltuples × cpu_tuple_cost。",
+      "fix": [
+        "查成本因子：show seq_page_cost; show random_page_cost; show cpu_tuple_cost; show cpu_index_tuple_cost; show cpu_operator_cost;",
+        "PG 默认值：seq_page_cost=1.0, random_page_cost=4.0, cpu_tuple_cost=0.01, cpu_index_tuple_cost=0.005, cpu_operator_cost=0.0025。",
+        "查表的物理信息（要查具体 DN 本地）：select relpages, reltuples from pg_class where relname='t';",
+        "代入公式手算，和 explain 里的 cost 终点对比。"
+      ],
+      "verify": "select relname, relpages, reltuples from pg_class where relname='t_cost';",
+      "evidence": "relpages=43, reltuples=5039 时：43×1.0 + 5039×0.01 ≈ 93.4，与计划里的 cost 终点基本吻合。注意 relpages/reltuples 是单节点的物理量，要看某个 DN 必须直连它或用 EXECUTE DIRECT。",
+      "source": "本实验实测 + PostgreSQL 官方文档"
+    }
+  ]
+}

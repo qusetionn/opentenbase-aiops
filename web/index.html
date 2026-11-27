@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenTenBase AIOps 平台</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">OT</div>
+      <div>
+        <div class="brand-name">OpenTenBase</div>
+        <div class="brand-sub">AIOps 平台</div>
+      </div>
+    </div>
+    <nav id="nav">
+      <button class="nav-item active" data-view="overview">总览</button>
+      <button class="nav-item" data-view="health">智能监控·巡检</button>
+      <button class="nav-item" data-view="session">会话异常诊断</button>
+      <button class="nav-item" data-view="slow">慢查询诊断</button>
+      <button class="nav-item" data-view="audit">SQL 审核</button>
+      <button class="nav-item" data-view="qa">智能问答</button>
+    </nav>
+    <div class="side-foot">
+      <div id="llm-badge" class="badge badge-muted">LLM 检测中…</div>
+      <div class="tiny" id="cluster-badge">集群检测中…</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- ================= 总览 ================= -->
+    <section class="view active" id="view-overview">
+      <header class="page-head">
+        <h1>总览</h1>
+        <p class="sub">基于真实集群数据：健康状况、节点连通性、AI 能力状态</p>
+      </header>
+      <div class="grid-3" id="ov-cards"></div>
+      <div class="card">
+        <div class="card-head"><h2>节点</h2><span class="tag" id="ov-version"></span></div>
+        <div id="ov-nodes" class="node-list"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>能力矩阵</h2></div>
+        <div id="ov-cap" class="cap-grid"></div>
+      </div>
+    </section>
+
+    <!-- ================= 健康巡检 ================= -->
+    <section class="view" id="view-health">
+      <header class="page-head">
+        <h1>智能化监控 · 集群健康巡检</h1>
+        <p class="sub">12 项检查项，加权健康分；存在严重项时一票否决（上限 59.9）</p>
+      </header>
+      <div class="toolbar">
+        <button class="btn primary" id="btn-health">重新巡检</button>
+        <label class="chk"><input type="checkbox" id="health-llm" checked> 用大模型生成报告</label>
+      </div>
+      <div id="health-result"></div>
+    </section>
+
+    <!-- ================= 会话诊断 ================= -->
+    <section class="view" id="view-session">
+      <header class="page-head">
+        <h1>会话异常诊断</h1>
+        <p class="sub">锁阻塞链、空闲事务、死锁日志、冗余索引（锁表逐节点采集）</p>
+      </header>
+      <div class="toolbar">
+        <button class="btn primary" id="btn-session">开始诊断</button>
+        <label class="chk"><input type="checkbox" id="session-llm" checked> AI 处置建议</label>
+      </div>
+      <div id="session-result"></div>
+    </section>
+
+    <!-- ================= 慢查询 ================= -->
+    <section class="view" id="view-slow">
+      <header class="page-head">
+        <h1>慢查询自动诊断</h1>
+        <p class="sub">手动分析为主通道（可拿到真实 SQL + 执行计划）；日志通道辅助发现耗时热点</p>
+      </header>
+      <div class="card">
+        <div class="card-head"><h2>分析一条 SQL</h2></div>
+        <textarea id="slow-sql" rows="5" placeholder="粘贴要分析的 SQL，例如：SELECT count(*) FROM order_item WHERE upper(info) LIKE '%ABC%'"></textarea>
+        <div class="toolbar">
+          <button class="btn primary" id="btn-slow">诊断</button>
+          <label class="chk"><input type="checkbox" id="slow-analyze" checked> 执行 EXPLAIN ANALYZE（真实跑一次）</label>
+          <label class="chk"><input type="checkbox" id="slow-llm" checked> AI 优化建议</label>
+        </div>
+      </div>
+      <div id="slow-result"></div>
+      <div class="card">
+        <div class="card-head"><h2>日志通道（耗时热点）</h2>
+          <div><button class="btn" id="btn-log">刷 新</button>
+          <button class="btn" id="btn-enablelog">把阈值调到 300ms</button></div>
+        </div>
+        <div id="log-result" class="muted">点「刷新」从各节点 CSV 日志读取 duration 记录</div>
+      </div>
+    </section>
+
+    <!-- ================= SQL 审核 ================= -->
+    <section class="view" id="view-audit">
+      <header class="page-head">
+        <h1>SQL 审核</h1>
+        <p class="sub">上线前拦截：DML 无 WHERE、全表扫描、数据重分布、索引列上的类型转换</p>
+      </header>
+      <div class="card">
+        <div class="card-head"><h2>待审核 SQL</h2></div>
+        <textarea id="audit-sql" rows="5">UPDATE orders SET status = 'paid';</textarea>
+        <div class="toolbar">
+          <button class="btn primary" id="btn-audit">审核</button>
+          <label class="chk"><input type="checkbox" id="audit-llm" checked> AI 审核意见</label>
+          <span class="tiny">样例：</span>
+          <button class="btn tiny-btn" data-sample="UPDATE orders SET status = 'paid';">灾难级</button>
+          <button class="btn tiny-btn" data-sample="SELECT * FROM order_item WHERE tel::text = '13911046246';">索引失效</button>
+          <button class="btn tiny-btn" data-sample="SELECT order_id, amount FROM orders WHERE buyer_id = 12345;">合格</button>
+        </div>
+      </div>
+      <div id="audit-result"></div>
+    </section>
+
+    <!-- ================= 智能问答 ================= -->
+    <section class="view" id="view-qa">
+      <header class="page-head">
+        <h1>智能问答助手</h1>
+        <p class="sub">知识库 30 条真实运维案例（含本集群实测报错）+ 大模型生成</p>
+      </header>
+      <div class="card">
+        <div class="card-head"><h2>提问</h2><span class="tag" id="kb-count"></span></div>
+        <div class="tabs">
+          <button class="tab active" data-mode="text">文本</button>
+          <button class="tab" data-mode="log">日志</button>
+          <button class="tab" data-mode="image">截图</button>
+        </div>
+        <textarea id="qa-input" rows="4" placeholder="例如：ERROR: (42P10) Unique index of distributed table must contain the distribution column"></textarea>
+        <div id="qa-image-row" class="hidden">
+          <input type="file" id="qa-image" accept="image/*">
+          <div class="tiny">截图诊断需要配置视觉模型（config.json 的 vision 段）；未配置时会提示改用文本通道。</div>
+        </div>
+        <div class="toolbar">
+          <button class="btn primary" id="btn-qa">提问</button>
+          <label class="chk"><input type="checkbox" id="qa-llm" checked> 用大模型回答</label>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>快速试问</h2></div>
+        <div class="chips" id="qa-chips"></div>
+      </div>
+      <div id="qa-result"></div>
+    </section>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

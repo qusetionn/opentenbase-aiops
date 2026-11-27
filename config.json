@@ -1,0 +1,61 @@
+{
+  "_comment": "OpenTenBase AIOps 平台本地配置。请勿提交到公开仓库。",
+  "cluster": {
+    "name": "OpenTenBase 实验集群",
+    "cn": {
+      "host": "192.168.126.129",
+      "port": 11003,
+      "user": "opentenbase",
+      "password": "123456",
+      "dbname": "postgres"
+    },
+    "dns": [
+      {
+        "name": "dn0001",
+        "host": "192.168.126.129",
+        "port": 11006
+      },
+      {
+        "name": "dn0002",
+        "host": "192.168.126.129",
+        "port": 11009
+      }
+    ],
+    "gtm": {
+      "name": "gtm0001",
+      "host": "192.168.126.129",
+      "port": 11000
+    },
+    "ssh": {
+      "host": "192.168.126.129",
+      "port": 22,
+      "user": "opentenbase",
+      "password": "123456",
+      "install_dir": "/data/opentenbase/install"
+    },
+    "statement_timeout_ms": 30000
+  },
+  "llm": {
+    "enabled": true,
+    "base_url": "https://api.deepseek.com",
+    "api_key": "",
+    "model": "deepseek-chat",
+    "temperature": 0.2,
+    "max_tokens": 1400,
+    "timeout_s": 90
+  },
+  "vision": {
+    "_comment": "图像诊断通道。DeepSeek chat 目前不支持图像输入，如你有 OpenAI 兼容的视觉模型（如 gpt-4o / qwen-vl），在这里填上即可启用截图诊断。",
+    "enabled": false,
+    "base_url": "",
+    "api_key": "",
+    "model": ""
+  },
+  "app": {
+    "host": "127.0.0.1",
+    "port": 8770,
+    "sampler_interval_s": 3,
+    "slow_query_threshold_ms": 800,
+    "history_db": "data/aiops_history.db"
+  }
+}
